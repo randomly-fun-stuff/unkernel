@@ -95,6 +95,31 @@ for (const name of ["alpine", "debian"]) {
 			await poweroff(vm);
 		});
 
+		test("systemd boot runs a service, opens the console, and preserves the data disk", {
+			skip: name !== "debian" || process.env.UNKERNEL_TEST_DEBIAN_SYSTEMD !== "1",
+			timeout: 180000,
+		}, async (t) => {
+			const data = await dataDisk("debian-systemd");
+			const options = { distro: img!.file, disks: [{ kind: "file" as const, path: data }] };
+			const vm = await boot(t, {
+				...options, cmdline: `${bundled!.cmdline} kw.init=systemd`,
+			});
+			assert.match(await asRoot(vm, "readlink /proc/1/exe"), /\/systemd$/);
+			assert.equal(await sh(vm, "id -un"), "user");
+			await asRoot(vm, "timeout 30 systemctl start multi-user.target");
+			await asRoot(vm, "systemctl is-active --quiet kw-console.service && systemctl is-active --quiet kw-tty.service");
+			assert.equal(await asRoot(vm, "systemd-run --quiet --wait --pipe /bin/echo service-ok"), "service-ok");
+			vm.write("\\necho console-ok >/tmp/kw-console-check\\n");
+			assert.equal(await asRoot(vm, "timeout 10 sh -c 'until test -s /tmp/kw-console-check; do sleep 0.1; done; cat /tmp/kw-console-check'"), "console-ok");
+			await sh(vm, "echo persisted > ~/kw-systemd-check");
+			await poweroff(vm);
+
+			const recovered = await boot(t, options);
+			assert.equal(await asRoot(recovered, "test -f /run/kw-init && cat /proc/1/comm"), "kw-init");
+			assert.equal(await sh(recovered, "cat ~/kw-systemd-check"), "persisted");
+			await poweroff(recovered);
+		});
+
 		test("the kw layer's shims: fx, claude, opencode, node, npm, npx, bun, bunx, uv and uvx last on PATH; without a network the first call exits 127 and installs nothing (Debian's docker shim too)", async (t) => {
 			const vm = await boot(t, { distro: img!.file });
 			const tools = ["fx", "claude", "opencode", "node", "npm", "npx", "bun", "bunx", "uv", "uvx"];

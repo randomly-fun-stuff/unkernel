@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 unkernel contributors
+
+[Unit]
+Description=Serve unkernel SDK terminal sessions
+Wants=kw-network.service
+After=kw-network.service
+
+[Service]
+ExecStart=/usr/bin/kwbox tty serve
+Restart=always
+RestartSec=1s

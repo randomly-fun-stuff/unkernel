@@ -68,7 +68,8 @@
 # over HTTP, laid out in front by guest/lib/image.sh); apt reads the cache
 # lazily (below). iconv to other charsets works as on Debian.
 # DEBIAN_TARBALL=file overrides the pinned image (pins.sh);
-# KW_DEBIAN_APT_CACHE=0 leaves the cache out (no boot at build time).
+# KW_DEBIAN_APT_CACHE=0 leaves the cache out.
+# KW_DEBIAN_SYSTEMD=1 installs systemd for boots with kw.init=systemd.
 # KW_WLANDR=<file>: a local static aarch64 wlandr (e.g. a wland checkout's
 # zig-out/release/wlandr-link-linux-arm64) instead of the pinned release's,
 # for development against an unreleased wland (.agents/web.md, Wayland
@@ -81,6 +82,15 @@ set -euo pipefail
 . "$guest/distro/debian/pins.sh"       # DEBIAN_*, WLANDR_*, XWS_*
 umask 022
 here="$guest/distro/debian"
+
+case ${KW_DEBIAN_SYSTEMD:-0} in
+0) ;;
+1)
+	[ -f "$base_bundle" ] && command -v node >/dev/null ||
+		{ echo "debian: KW_DEBIAN_SYSTEMD=1 needs the base bundle and node" >&2; exit 1; }
+	;;
+*) echo "debian: KW_DEBIAN_SYSTEMD must be 0 or 1" >&2; exit 2 ;;
+esac
 
 distro_unpack debian DEBIAN   # $stage, $DEBIAN_TARBALL
 
@@ -238,6 +248,9 @@ chmod 755 "$stage/usr/lib/kw/xwayland-satellite"
 # libxcb-cursor0, libfontconfig1: xwayland-satellite's libraries (with
 # fontconfig's DejaVu fonts, about 7 MiB installed).
 DEBIAN_PACKAGES="curl wget ca-certificates unzip procps less vim-tiny xz-utils zstd iproute2 htop tmux sudo libatomic1 sysv-rc dbus-daemon libxcb-cursor0 libfontconfig1"
+if [ "${KW_DEBIAN_SYSTEMD:-0}" = 1 ]; then
+	DEBIAN_PACKAGES+=" systemd dbus"
+fi
 # Both are made by the image's own programs: the tree as it is at that
 # point becomes a first image (erofs, uncompressed), which boots on the
 # distroless bundle (guest/tools/vm-run.ts); files come out over exec's
@@ -335,6 +348,10 @@ else
 	rm -rf "$archives"
 	while read -r p; do rm -rf "${stage:?}/${p#./}"; done < "$distro_out/$gen.gone"
 	tar -xpf "$distro_out/$gen.pkgs.tar" -C "$stage" --no-same-owner
+	if [ "${KW_DEBIAN_SYSTEMD:-0}" = 1 ]; then
+		# Let PID 1 generate a machine ID for each guest, including the first boot.
+		rm -f "$stage/etc/machine-id"
+	fi
 	rm -f "$distro_out/$gen".{erofs,tar,id,uris,sums,pkgs.tar,gone}
 fi
 

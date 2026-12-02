@@ -16,26 +16,25 @@
 # find the network), until poweroff, halt or reboot (/usr/local/sbin) signal
 # it (SIGUSR1, SIGUSR2); then reboot(2) through the base's busybox.
 
-# unkernel: PID 1 of the Debian image.
+# unkernel: PID 1 of the Debian image, or handoff to the systemd manager.
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
 if [ $$ != 1 ]; then
 	echo "kw-init: not PID 1" >&2
 	exit 1
 fi
-/usr/lib/kw/rc
-# x86 binaries: x86_64 and i386 (i486-i686 too) ELF executables go to
-# /usr/local/libexec/kw-binfmt (box64), by binfmt_misc, which the
-# rc has mounted. The magic/mask pairs are the ones from qemu's
-# scripts/qemu-binfmt-conf.sh: 20 bytes, up to e_machine, matching ET_EXEC
-# and ET_DYN.
-d=/proc/sys/fs/binfmt_misc
-if [ -e $d/register ]; then
-	reg() { [ -e $d/$1 ] || printf '%s\n' ":$1:M::$2:$3:/usr/local/libexec/kw-binfmt:" > $d/register; }
-	reg x86_64 '\x7fELF\x02\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x3e\x00' \
-		'\xff\xff\xff\xff\xff\xfe\xfe\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff'
-	reg i386 '\x7fELF\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x03\x00' \
-		'\xff\xff\xff\xff\xff\xfe\xfe\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff'
+# Keep kw-init available for recovery, and select systemd only when requested.
+read -r -a cmdline < /proc/cmdline
+init=
+for arg in "${cmdline[@]}"; do
+	case $arg in kw.init=*) init=${arg#kw.init=} ;; esac
+done
+if [ "$init" = systemd ]; then
+	if [ -x /usr/lib/systemd/systemd ]; then
+		exec /usr/lib/systemd/systemd
+	fi
+	echo "kw-init: systemd is not installed; continuing with kw-init" >&2
 fi
+/usr/local/libexec/kw-debian-setup
 /usr/lib/kw/welcome
 /usr/lib/kw/net background
 

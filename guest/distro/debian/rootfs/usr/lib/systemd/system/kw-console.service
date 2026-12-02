@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 unkernel contributors
+
+[Unit]
+Description=Login shell on the unkernel console
+ConditionPathExists=/dev/hvc0
+After=kw-setup.service
+Before=getty.target
+
+[Service]
+ExecStartPre=/usr/lib/kw/welcome
+ExecStart=/usr/bin/kwbox tty login
+Restart=always
+RestartSec=1s
+StandardInput=tty
+StandardOutput=inherit
+StandardError=inherit
+TTYPath=/dev/hvc0
+Environment=TERM=linux

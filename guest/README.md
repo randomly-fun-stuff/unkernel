@@ -115,6 +115,34 @@ UNKERNEL_TEST_BASE_KERNEL=/tmp/b/unkernel.wasm UNKERNEL_TEST_DISTRO_DIR=/tmp/d p
 UNKERNEL_TEST_KERNEL=/tmp/b/unkernel.wasm UNKERNEL_TEST_DISTRO_DIR=/tmp/d pnpm test:api
 ```
 
+## Booting Debian with systemd
+
+Build an image with the systemd package and system bus, then select systemd
+as PID 1 with a kernel argument:
+
+```sh
+KW_DEBIAN_SYSTEMD=1 guest/build.sh distro debian
+node js/cli.ts --distro debian --append kw.init=systemd
+```
+
+The build needs a base bundle (`kernel/build.sh base`) and Node. A Debian
+image with these boot files can also use a guest-installed `systemd` and
+`dbus` if you keep the packages on a persistent data disk. Leave the
+`systemd-sysv` pin in place. Boot without `kw.init=systemd` to use
+`kw-init`, or with `kw.root=initramfs` as well to ignore an existing
+overlay while recovering it.
+
+Run the focused boot test against the image built with systemd:
+
+```sh
+UNKERNEL_TEST_DEBIAN_SYSTEMD=1 node --test --test-name-pattern='systemd boot' test/distro.test.ts
+```
+
+Check `ps -p 1 -o comm=`, `systemctl is-active multi-user.target`,
+and `systemctl --failed` from the guest. The SDK's `vm.exec()` uses
+`kw-tty.service`. The console service opens `/dev/hvc0` directly and
+the unkernel device setup handles hotplug.
+
 ## Adding a distro
 
 1. `distro/NAME/pins.sh`: `NAME_VERSION`, `NAME_URL`, `NAME_SHA256`,

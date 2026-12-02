@@ -386,9 +386,10 @@ layer: boot to a prompt 0.25 s (Alpine) and 0.32 s (Debian) from
   `/etc/apt/preferences.d/kw-init` pins `systemd-sysv` away: desktop
   packages (chromium, GTK apps) reach it through dbus-user-session and
   libpam-systemd, it would replace `/sbin/init` and have apt remove
-  sysv-rc, and systemd as PID 1 does not come up here (it waits for
-  `dev-hvc0.device`); without it apt takes dbus-x11, and systemd itself
-  (not as init) installs fine. On a disk where it already happened the
+  sysv-rc; without it apt takes dbus-x11. An opt-in systemd boot
+  (`KW_DEBIAN_SYSTEMD=1` to bake the packages, `kw.init=systemd` to select
+  PID 1) uses unkernel's console unit instead of the generated serial
+  getty that waits for `dev-hvc0.device`. On a disk where it already happened the
   boot is kw-init's again, without services (no `/etc/init.d/rc`) until
   `apt-get install sysv-rc`. apt: `90kw` (no recommends, pdiffs or pty), debconf
   Noninteractive, the package lists of the image's date baked in
