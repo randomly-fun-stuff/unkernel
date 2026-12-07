@@ -13,7 +13,8 @@
 //                                    is offered as env.table
 //                                    (always, here), bit 5 the engine
 //                                    compiles fixed-width SIMD (v128), bit 6
-//                                    its relaxed multiply-adds are fused
+//                                    its relaxed multiply-adds are fused, bit 7 cheap tail calls,
+//                                    bit 8 module format v2, bit 9 chaining, bit 10 wide multiply
 //   kw_host_jit_compile(ptr, len, slot, flags) -> i32
 //                                    compile the module at ptr (it imports
 //                                    env.memory and maybe env.table, exports
@@ -208,7 +209,7 @@ export function jitFma(): boolean {
 		return false;
 	}
 }
-/** The engine's tail calls are cheap (V8, SpiderMonkey; not JavaScriptCore): kwemu may tail-call between its functions and modules. */
+/** Tail calls between kwemu's functions and modules pay on this engine (jitTail()). */
 const CAP_TAIL = 128;
 /** Regions in module format v2 (one function per cluster of members). */
 const CAP_V2 = 256;
@@ -216,11 +217,22 @@ const CAP_V2 = 256;
 const CAP_CHAIN = 512;
 /** A module whose function is `return_call 0`: engines without tail calls do not validate it. */
 const TAIL_PROBE = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 10, 6, 1, 4, 0, 18, 0, 11]);
-/** Whether this engine has cheap tail calls (cap bit 7): it validates them and is not JavaScriptCore (3-7.5 ns per hop there). */
+/**
+ * Whether tail calls pay on this engine (cap bit 7): it validates them, and
+ * it is not JavaScriptCore on a phone or in Bun. Measured with
+ * /jit-probe.html on 2026-12-01 (chaining on against off, Perl kernels):
+ * Safari 27.2 on an M4 10-16% faster on five of six and none slower; Safari
+ * 27.3 on an iPhone 2-11% faster on five but the regex kernel 13% slower
+ * (a hop costs 7.5 ns there against 3.3 on the Mac), so phones stay off.
+ */
 export function jitTail(): boolean {
 	const g = globalThis as { Bun?: unknown; navigator?: { userAgent?: string } };
 	const ua = g.navigator?.userAgent ?? "";
-	if (g.Bun !== undefined || (/AppleWebKit/.test(ua) && !/Chrome\/|Chromium\/|Edg\/|Firefox\//.test(ua))) return false;
+	// KW_JIT_TAIL=1 or 0 (a host environment variable, or a global of the same name set before the boot:
+	// web/src/jit-probe.ts) answers instead of the engine test, to measure chaining on an engine.
+	const pin = (globalThis as { KW_JIT_TAIL?: string }).KW_JIT_TAIL ?? hostEnv("KW_JIT_TAIL");
+	if (pin === "0") return false;
+	if (pin !== "1" && (g.Bun !== undefined || (/AppleWebKit/.test(ua) && /Mobile\//.test(ua) && !/Chrome\/|Chromium\/|Edg\/|Firefox\//.test(ua)))) return false;
 	try {
 		return WebAssembly.validate(TAIL_PROBE);
 	} catch {
@@ -230,6 +242,25 @@ export function jitTail(): boolean {
 /** An environment variable of the host process, where there is one (Node, Deno, Bun). */
 function hostEnv(name: string): string | undefined {
 	return (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.[name];
+}
+/** The engine compiles both i64.mul_wide_s and i64.mul_wide_u: kwemu may emit them for UMULH and SMULH. */
+const CAP_WIDE_MUL = 1024;
+/** A module whose function runs i64.mul_wide_s and i64.mul_wide_u (wide arithmetic) and drops both results of each. */
+const WIDE_MUL_PROBE = new Uint8Array([
+	0, 97, 115, 109, 1, 0, 0, 0,
+	1, 4, 1, 96, 0, 0,
+	3, 2, 1, 0,
+	10, 20, 1, 18, 0,
+	66, 0, 66, 0, 0xfc, 0x15, 26, 26,
+	66, 0, 66, 0, 0xfc, 0x16, 26, 26, 11,
+]);
+/** Whether this engine compiles Wasm wide multiply (cap bit 10; Node 24 does not). */
+export function jitWideMul(): boolean {
+	try {
+		return WebAssembly.validate(WIDE_MUL_PROBE);
+	} catch {
+		return false;
+	}
 }
 /** kw_host_jit_compile flags bit 0: f(x, 0, irqp, jl) returns 0 at once. */
 const WARM = 1;
@@ -299,6 +330,8 @@ export class JitHost {
 	#fma: boolean | undefined;
 	/** The engine has cheap tail calls (asked once, like #simd). */
 	#tail: boolean | undefined;
+	/** The engine compiles wide multiply (asked once, like #simd). */
+	#wideMul: boolean | undefined;
 	#buf: number | undefined;
 	/** The compiles were judged slow (COST_SLOW_US_PER_KIB). */
 	#slow = false;
@@ -379,14 +412,18 @@ export class JitHost {
 			this.#warn("the kernel exports no __indirect_function_table; JIT off");
 			return 0;
 		}
-		const shared = typeof SharedArrayBuffer !== "undefined" && this.#opts.memory().buffer instanceof SharedArrayBuffer;
+		// Not `instanceof SharedArrayBuffer`: a page that is not cross-origin
+		// isolated has no SharedArrayBuffer global, yet the SMP kernel's
+		// memory, which then runs on one CPU, is still shared.
+		const shared = !(this.#opts.memory().buffer instanceof ArrayBuffer);
 		this.#simd ??= jitSimd();
 		this.#fma ??= this.#simd && jitFma();
 		this.#tail ??= jitTail();
+		this.#wideMul ??= jitWideMul();
 		// Chaining between modules (kwemu.md) unless KW_JIT_CHAIN=0; module format v2 only with KW_JIT_V2=1.
 		const v2 = hostEnv("KW_JIT_V2") === "1", chain = this.#tail && hostEnv("KW_JIT_CHAIN") !== "0";
 		return CAP_AVAILABLE | (this.#opts.memory64() ? 0 : CAP_MEM32) | (shared ? CAP_SHARED : 0) | CAP_TABLE | (this.#simd ? CAP_SIMD : 0) |
-			(this.#fma ? CAP_FMA : 0) | (this.#tail ? CAP_TAIL : 0) | (v2 ? CAP_V2 : 0) | (chain ? CAP_CHAIN : 0);
+			(this.#fma ? CAP_FMA : 0) | (this.#tail ? CAP_TAIL : 0) | (v2 ? CAP_V2 : 0) | (chain ? CAP_CHAIN : 0) | (this.#wideMul ? CAP_WIDE_MUL : 0);
 	}
 
 	compile(ptr: bigint | number, len: bigint | number, slot: number, flags = 0): number {
